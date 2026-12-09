@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // WebhookVerifier handles verification of incoming webhook signatures.
@@ -19,7 +21,12 @@ import (
 //   - Reject webhooks with invalid or missing signatures
 type WebhookVerifier struct {
 	secret string
+	now    func() time.Time // nil means time.Now; tests override it
 }
+
+// DefaultWebhookTolerance is the maximum allowed distance between
+// X-Webhook-Timestamp and the receiver's clock in VerifySignatureV2.
+const DefaultWebhookTolerance = 5 * time.Minute
 
 // NewWebhookVerifier creates a new webhook verifier with the given HMAC secret.
 // The secret must match the one configured when registering the webhook.
@@ -61,6 +68,38 @@ func (v *WebhookVerifier) VerifySignature(payload []byte, signatureHeader string
 
 	// Use constant-time comparison to prevent timing attacks
 	return hmac.Equal([]byte(expectedSig), []byte(computedSig))
+}
+
+// VerifySignatureV2 validates the X-Webhook-Signature-V2 header, an
+// HMAC-SHA256 over timestampHeader + "." + payload, and rejects a timestamp
+// further than tolerance from the local clock (replay protection).
+// tolerance <= 0 uses DefaultWebhookTolerance.
+//
+// Example:
+//
+//	ok := verifier.VerifySignatureV2(body,
+//	    r.Header.Get("X-Webhook-Timestamp"),
+//	    r.Header.Get("X-Webhook-Signature-V2"), 0)
+func (v *WebhookVerifier) VerifySignatureV2(payload []byte, timestampHeader, signatureHeader string, tolerance time.Duration) bool {
+	if !strings.HasPrefix(signatureHeader, "sha256=") {
+		return false
+	}
+	ts, err := strconv.ParseInt(timestampHeader, 10, 64)
+	if err != nil {
+		return false
+	}
+	if tolerance <= 0 {
+		tolerance = DefaultWebhookTolerance
+	}
+	now := time.Now
+	if v.now != nil {
+		now = v.now
+	}
+	if d := now().Sub(time.Unix(ts, 0)); d > tolerance || d < -tolerance {
+		return false
+	}
+	expected := ComputeSignatureV2(payload, v.secret, ts)
+	return hmac.Equal([]byte(expected), []byte(signatureHeader))
 }
 
 // ParseIncomingWebhook parses and verifies an incoming message webhook payload.
@@ -163,6 +202,12 @@ func (v *WebhookVerifier) ParseWebhook(payload []byte, signature string) (*Webho
 			return nil, err
 		}
 		ev.Incoming = &p
+	case WebhookEventMessageFromMe:
+		var p IncomingWebhookPayload
+		if err := json.Unmarshal(payload, &p); err != nil {
+			return nil, err
+		}
+		ev.FromMe = &p
 	case WebhookEventMessageQueued, WebhookEventMessageSent, WebhookEventMessageFailed:
 		var p OutgoingWebhookPayload
 		if err := json.Unmarshal(payload, &p); err != nil {
@@ -195,6 +240,17 @@ func (v *WebhookVerifier) ParseWebhook(payload []byte, signature string) (*Webho
 //	// Use signature to set X-Webhook-Signature header in test requests
 func ComputeSignature(payload []byte, secret string) string {
 	h := hmac.New(sha256.New, []byte(secret))
+	h.Write(payload)
+	return "sha256=" + hex.EncodeToString(h.Sum(nil))
+}
+
+// ComputeSignatureV2 computes the X-Webhook-Signature-V2 value for payload
+// signed at timestamp (Unix seconds): "sha256=" + hex(HMAC-SHA256(secret,
+// "<timestamp>." + payload)). Useful for tests.
+func ComputeSignatureV2(payload []byte, secret string, timestamp int64) string {
+	h := hmac.New(sha256.New, []byte(secret))
+	h.Write([]byte(strconv.FormatInt(timestamp, 10)))
+	h.Write([]byte{'.'})
 	h.Write(payload)
 	return "sha256=" + hex.EncodeToString(h.Sum(nil))
 }

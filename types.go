@@ -48,6 +48,9 @@ type WebhookRegisterRequest struct {
 	Url string `json:"url"`
 	// HmacSecret is the optional secret key used to sign webhook payloads for verification
 	HmacSecret *string `json:"hmac_secret,omitempty"`
+	// Events limits delivery to the listed event types. Empty means all events
+	// except opt-in ones (message.from_me), which must be listed explicitly.
+	Events []string `json:"events,omitempty"`
 }
 
 // SendMessageTextRequest represents a request to send a text message.
@@ -258,7 +261,33 @@ const (
 	// IncomingMessageTypeUnknown is reported for message types the gateway
 	// does not specifically model
 	IncomingMessageTypeUnknown IncomingMessageType = "unknown"
+	// IncomingMessageTypeReaction is a reaction to an earlier message (see Reaction).
+	IncomingMessageTypeReaction IncomingMessageType = "reaction"
+	// IncomingMessageTypeRevoke is a "delete for everyone" of TargetID.
+	IncomingMessageTypeRevoke IncomingMessageType = "revoke"
+	// IncomingMessageTypeEdit is an edit of TargetID; Text holds the new text or caption.
+	IncomingMessageTypeEdit IncomingMessageType = "edit"
 )
+
+// ReplyTo references the message an incoming message quotes.
+type ReplyTo struct {
+	// ID is the quoted message id.
+	ID string `json:"id"`
+	// Sender is the quoted message's sender (phone-number or LID JID), without device part.
+	Sender string `json:"sender,omitempty"`
+	// FromMe is true when this account sent the quoted message.
+	FromMe bool `json:"from_me"`
+	// Text is the first 200 characters of the quoted text or caption.
+	Text string `json:"text,omitempty"`
+}
+
+// Reaction is a reaction to an earlier message. An empty Emoji means the
+// reaction was removed.
+type Reaction struct {
+	Emoji        string `json:"emoji"`
+	TargetID     string `json:"target_id"`
+	TargetFromMe bool   `json:"target_from_me"`
+}
 
 // IncomingMessageMediaInfo contains media information for incoming messages with attachments.
 // This includes images, videos, audio, and documents.
@@ -276,8 +305,19 @@ type IncomingMessageMediaInfo struct {
 	WhatsappURL string `json:"whatsapp_url,omitempty"`
 	// MimeType is the MIME type of the media file
 	MimeType string `json:"mime_type"`
-	// Filename is the original filename of the media file (if applicable)
+	// Filename is never filled: the gateway sends the document name as
+	// file_name.
+	//
+	// Deprecated: use FileName.
 	Filename string `json:"filename,omitempty"`
+	// FileName is the original file name (documents).
+	FileName string `json:"file_name,omitempty"`
+	// Hosted is true when Url points to the gateway's storage, false when it
+	// is absent or WhatsApp's encrypted URL. Nil on gateways before 0.17.0.
+	Hosted *bool `json:"hosted,omitempty"`
+	// Error says why the media is not hosted after a download attempt:
+	// "too_large", "unsupported_type" or "download_failed".
+	Error string `json:"error,omitempty"`
 	// Caption is the text caption accompanying the media (if applicable)
 	Caption string `json:"caption,omitempty"`
 	// Size is the file size in bytes (if available)
@@ -323,6 +363,22 @@ type IncomingWebhookPayload struct {
 	Question        string   `json:"question,omitempty"`
 	Options         []string `json:"options,omitempty"`
 	SelectableCount int      `json:"selectable_count,omitempty"`
+
+	// FromMe is true on message.from_me (a message the owner sent from another
+	// linked device); To and ToAddressingMode then name the other party in
+	// one-to-one chats.
+	FromMe           bool   `json:"from_me,omitempty"`
+	To               string `json:"to,omitempty"`
+	ToAddressingMode string `json:"to_addressing_mode,omitempty"`
+
+	// ReplyTo is set when the message quotes another message.
+	ReplyTo *ReplyTo `json:"reply_to,omitempty"`
+	// Reaction is set when Type == IncomingMessageTypeReaction.
+	Reaction *Reaction `json:"reaction,omitempty"`
+	// TargetID is the deleted or edited message for revoke and edit.
+	TargetID string `json:"target_id,omitempty"`
+	// RawType is the protobuf field name of content reported as unknown.
+	RawType string `json:"raw_type,omitempty"`
 }
 
 // IncomingMessage represents a single received message returned by the
@@ -350,8 +406,16 @@ type IncomingMessage struct {
 	Type IncomingMessageType `json:"type"`
 	// Media contains media metadata for non-text messages.
 	// Note: Url is not populated by /message/incoming in v1; only Type, MimeType,
-	// Size, Filename, and Caption are filled. Use webhooks for media URLs.
+	// Size, FileName, and Caption are filled. Use webhooks for media URLs.
 	Media *IncomingMessageMediaInfo `json:"media,omitempty"`
+	// ReplyTo is set when the message quotes another message.
+	ReplyTo *ReplyTo `json:"reply_to,omitempty"`
+	// Reaction is set when Type == IncomingMessageTypeReaction.
+	Reaction *Reaction `json:"reaction,omitempty"`
+	// TargetID is the deleted or edited message for revoke and edit.
+	TargetID string `json:"target_id,omitempty"`
+	// RawType is the protobuf field name of content reported as unknown.
+	RawType string `json:"raw_type,omitempty"`
 }
 
 // IncomingMessagesResponse represents the response from the
@@ -401,6 +465,10 @@ type WebhookEventType string
 const (
 	// WebhookEventMessageIncoming is emitted for a received message.
 	WebhookEventMessageIncoming WebhookEventType = "message.incoming"
+	// WebhookEventMessageFromMe is emitted for a message the account owner
+	// sent from the phone or another linked device. Opt-in: a subscription
+	// receives it only when its events list names it.
+	WebhookEventMessageFromMe WebhookEventType = "message.from_me"
 	// WebhookEventMessageQueued is emitted when a message is queued.
 	WebhookEventMessageQueued WebhookEventType = "message.queued"
 	// WebhookEventMessageSent is emitted when a message is sent.
@@ -459,6 +527,7 @@ type SessionEvent struct {
 // WebhookEvent is the discriminated result of ParseWebhook. Exactly one of the
 // payload pointers is non-nil, selected by Event:
 //   - Incoming: message.incoming
+//   - FromMe:   message.from_me
 //   - Outgoing: message.queued / message.sent / message.failed
 //   - Session:  session.*
 type WebhookEvent struct {
@@ -466,6 +535,9 @@ type WebhookEvent struct {
 	Event WebhookEventType
 	// Incoming is set for message.incoming.
 	Incoming *IncomingWebhookPayload
+	// FromMe is set for message.from_me. Incoming stays nil, so a handler that
+	// only reads Incoming never treats the owner's own message as incoming.
+	FromMe *IncomingWebhookPayload
 	// Outgoing is set for message.queued / message.sent / message.failed.
 	Outgoing *OutgoingWebhookPayload
 	// Session is set for session.* events.
@@ -715,4 +787,24 @@ type CommunityParticipantItem struct {
 type CommunityParticipantsResponse struct {
 	Participants []CommunityParticipantItem `json:"participants"`
 	Count        int                        `json:"count"`
+}
+
+// MetaResponse is the GET /meta body: gateway build and active features.
+type MetaResponse struct {
+	Name     string   `json:"name"`
+	Version  string   `json:"version"`
+	Features []string `json:"features"`
+}
+
+// HasFeature reports whether the gateway lists the feature identifier.
+func (m *MetaResponse) HasFeature(name string) bool {
+	if m == nil {
+		return false
+	}
+	for _, f := range m.Features {
+		if f == name {
+			return true
+		}
+	}
+	return false
 }

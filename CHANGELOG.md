@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Gateway 0.17.0 consumer contract (PRD 7).** `WebhookEventMessageFromMe`
+  (`message.from_me`, opt-in) decoded by `ParseWebhook` into `WebhookEvent.FromMe`
+  (never `Incoming`); `IncomingWebhookPayload` gains `FromMe`, `To`,
+  `ToAddressingMode`, `ReplyTo`, `Reaction`, `TargetID`, `RawType`;
+  `IncomingMessage` gains `ReplyTo`, `Reaction`, `TargetID`, `RawType`; new types
+  `reaction`, `revoke`, `edit`; media gains `Hosted` (nil on older gateways),
+  `Error` and `FileName`. `WebhookVerifier.VerifySignatureV2` and
+  `ComputeSignatureV2` check `X-Webhook-Signature-V2` with a timestamp window
+  (`DefaultWebhookTolerance`, 5 min). `SDKError.RetryAfter` carries the
+  `Retry-After` header of pacing and read-budget 429s. `Client.Meta` and
+  `MetaResponse.HasFeature` read `GET /meta`; `Client.RegisterWebhookSubscription`
+  registers a URL with an `events` filter (needed to receive `message.from_me`).
+
 - **Chat addressing, replies, and mentions on all sends.** Every `SendXxx`
   method now accepts a trailing variadic of `SendOption`s (additive; existing
   calls are unchanged):
@@ -75,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both `ready`/200 and `not_ready`/503).
 
 ### Fixed
+- **Document file name was never decoded**: the gateway sends `file_name`, the
+  SDK read `filename`. `IncomingMessageMediaInfo.FileName` now carries it;
+  `Filename` is deprecated.
 - Error responses now surface their message even when the gateway serializes the
   Go field names `{"Status","Message"}` instead of the documented
   `{"error","code"}` (older gateway builds) — previously the message was dropped.
