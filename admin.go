@@ -148,7 +148,7 @@ func (a *AdminClient) Ready(ctx context.Context) (*HealthReadyResponse, error) {
 	}
 	// 200 (ready) and 503 (not ready) both carry the structured body.
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
-		return nil, parseError(body, resp.StatusCode, resp.Header.Get(TraceIDHeader))
+		return nil, parseErrorResponse(body, resp)
 	}
 
 	var result HealthReadyResponse

@@ -337,7 +337,7 @@ func (c *Client) SendImage(ctx context.Context, msisdn string, image io.Reader, 
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, parseError(body, resp.StatusCode, resp.Header.Get(TraceIDHeader))
+		return nil, parseErrorResponse(body, resp)
 	}
 
 	var result SendMessageResponse
@@ -492,7 +492,7 @@ func (c *Client) SendSticker(ctx context.Context, msisdn string, sticker io.Read
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, parseError(body, resp.StatusCode, resp.Header.Get(TraceIDHeader))
+		return nil, parseErrorResponse(body, resp)
 	}
 
 	var result SendMessageResponse
@@ -574,7 +574,7 @@ func (c *Client) SendAudio(ctx context.Context, msisdn string, audio io.Reader, 
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, parseError(body, resp.StatusCode, resp.Header.Get(TraceIDHeader))
+		return nil, parseErrorResponse(body, resp)
 	}
 
 	var result SendMessageResponse
@@ -660,7 +660,7 @@ func (c *Client) SendVideo(ctx context.Context, msisdn string, video io.Reader, 
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, parseError(body, resp.StatusCode, resp.Header.Get(TraceIDHeader))
+		return nil, parseErrorResponse(body, resp)
 	}
 
 	var result SendMessageResponse
@@ -740,7 +740,7 @@ func (c *Client) SendDocument(ctx context.Context, msisdn string, document io.Re
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, parseError(body, resp.StatusCode, resp.Header.Get(TraceIDHeader))
+		return nil, parseErrorResponse(body, resp)
 	}
 
 	var result SendMessageResponse
@@ -1149,7 +1149,7 @@ func (c *Client) SetGroupPhoto(ctx context.Context, chat string, jpeg io.Reader)
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, parseError(respBody, resp.StatusCode, resp.Header.Get(TraceIDHeader))
+		return nil, parseErrorResponse(respBody, resp)
 	}
 
 	var result GroupPhotoResponse
@@ -1416,6 +1416,46 @@ func (c *Client) RegisterWebhook(ctx context.Context, url, hmacSecret string) er
 	return c.doRequest(ctx, http.MethodPost, "/webhook", reqBody, &resp, true)
 }
 
+// RegisterWebhookSubscription upserts one webhook subscription limited to
+// the given event types. With no events it receives every event except the
+// opt-in ones; message.from_me is delivered only when listed. Re-posting the
+// same URL edits its filter and secret.
+//
+// Requires authentication (call Register or SetToken first).
+func (c *Client) RegisterWebhookSubscription(ctx context.Context, url, hmacSecret string, events ...WebhookEventType) error {
+	if err := c.checkAuth(); err != nil {
+		return err
+	}
+
+	reqBody := WebhookRegisterRequest{
+		Url:        url,
+		HmacSecret: &hmacSecret,
+	}
+	for _, e := range events {
+		reqBody.Events = append(reqBody.Events, string(e))
+	}
+
+	var resp SuccessResponse
+	return c.doRequest(ctx, http.MethodPost, "/webhook", reqBody, &resp, true)
+}
+
+// Meta returns the gateway's version and active feature identifiers
+// (GET /meta, gateway 0.17.0+). Use HasFeature to enable features without
+// probing.
+//
+// Requires authentication (call Register or SetToken first).
+func (c *Client) Meta(ctx context.Context) (*MetaResponse, error) {
+	if err := c.checkAuth(); err != nil {
+		return nil, err
+	}
+
+	var resp MetaResponse
+	if err := c.doRequest(ctx, http.MethodGet, "/meta", nil, &resp, true); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // GetWebhook returns the currently registered webhook URL.
 // Use this to check if a webhook is configured and retrieve its URL.
 //
@@ -1501,7 +1541,7 @@ func (c *Client) doRequest(ctx context.Context, method, path string, body interf
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return parseError(respBody, resp.StatusCode, resp.Header.Get(TraceIDHeader))
+		return parseErrorResponse(respBody, resp)
 	}
 
 	if result != nil && len(respBody) > 0 {

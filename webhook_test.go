@@ -303,7 +303,7 @@ func TestParseIncomingWebhook_DocumentMessage(t *testing.T) {
 			"type": "document",
 			"url": "https://example.com/document.pdf",
 			"mime_type": "application/pdf",
-			"filename": "report.pdf",
+			"file_name": "report.pdf",
 			"size": 2048000
 		}
 	}`)
@@ -318,8 +318,8 @@ func TestParseIncomingWebhook_DocumentMessage(t *testing.T) {
 	if webhook.Type != IncomingMessageTypeDocument {
 		t.Errorf("expected type 'document', got %s", webhook.Type)
 	}
-	if webhook.Media.Filename != "report.pdf" {
-		t.Errorf("expected filename 'report.pdf', got %s", webhook.Media.Filename)
+	if webhook.Media.FileName != "report.pdf" {
+		t.Errorf("expected file_name 'report.pdf', got %s", webhook.Media.FileName)
 	}
 }
 

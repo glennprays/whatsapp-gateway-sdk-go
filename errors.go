@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 )
 
 // SDKError represents an error returned by the WhatsApp Gateway API.
@@ -17,6 +19,9 @@ type SDKError struct {
 	// TraceID is the gateway's X-Trace-ID for this request, if the response
 	// carried one. Use it to correlate the failure with gateway logs.
 	TraceID string `json:"-"`
+	// RetryAfter is the server-advised wait from the Retry-After header
+	// (pacing and read-budget 429s); zero when absent.
+	RetryAfter time.Duration `json:"-"`
 }
 
 func (e *SDKError) Error() string {
@@ -108,6 +113,19 @@ func parseError(body []byte, statusCode int, traceID string) error {
 	}
 	apiErr.TraceID = traceID
 	return &apiErr
+}
+
+// parseErrorResponse builds the SDKError for a non-2xx response, including
+// the trace id and an integer Retry-After header.
+func parseErrorResponse(body []byte, resp *http.Response) error {
+	err := parseError(body, resp.StatusCode, resp.Header.Get(TraceIDHeader))
+	if secs, convErr := strconv.Atoi(resp.Header.Get("Retry-After")); convErr == nil && secs > 0 {
+		var sdkErr *SDKError
+		if errors.As(err, &sdkErr) {
+			sdkErr.RetryAfter = time.Duration(secs) * time.Second
+		}
+	}
+	return err
 }
 
 // NewSDKError creates a new SDKError with the given code and message.
